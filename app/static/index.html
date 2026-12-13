@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#14532d">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <title>Tannenbaumaktion</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon.svg">
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <!-- Anmeldung -->
+  <main id="login" hidden>
+    <h1 id="login-title">🎄 Tannenbaumaktion</h1>
+
+    <form id="login-form" autocomplete="on">
+      <label for="login-name">Benutzername</label>
+      <input id="login-name" name="username" autocomplete="username" autocapitalize="none"
+             autocorrect="off" spellcheck="false" maxlength="60" required>
+      <label for="login-password">Passwort</label>
+      <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+      <button type="submit" class="big primary">Anmelden</button>
+    </form>
+
+    <p id="login-error" class="error" role="alert"></p>
+  </main>
+
+  <!-- Karte -->
+  <div id="app" hidden>
+    <div id="map"></div>
+
+    <header id="topbar">
+      <div id="who"></div>
+      <div id="stats"></div>
+      <button type="button" id="btn-logout" class="small">Abmelden</button>
+    </header>
+
+    <div id="offline" hidden>⚠ Keine Verbindung – Daten evtl. veraltet</div>
+
+    <button type="button" id="btn-locate" class="round" aria-label="Zu meinem Standort">
+      <svg viewBox="0 0 24 24" width="30" height="30" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="currentColor"/><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4" stroke="currentColor" stroke-width="2"/></svg>
+    </button>
+
+    <div id="crosshair" hidden>
+      <div class="hint">Karte verschieben, bis die Nadel auf dem Tannenbaumhaufen steht</div>
+      <div class="needle"></div>
+    </div>
+
+    <nav id="bottombar"></nav>
+  </div>
+
+  <div id="sheet-backdrop" hidden></div>
+  <section id="sheet" hidden aria-modal="true" role="dialog"></section>
+
+  <div id="toast" hidden role="status">
+    <span id="toast-text"></span>
+    <button type="button" id="toast-action" hidden></button>
+  </div>
+
+  <script src="vendor/leaflet/leaflet.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
