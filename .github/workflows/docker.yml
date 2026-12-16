@@ -2,14 +2,19 @@ name: Docker image
 
 on:
   push:
-    branches: ["**"]
+    # Dependabot-Branches werden über den pull_request-Trigger gebaut
+    branches: ["**", "!dependabot/**"]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+  # Täglich neu bauen, damit Sicherheitsupdates in den Basis-Images ankommen
+  schedule:
+    - cron: "17 3 * * *"
 
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
+  TEST_IMAGE: tba:test
 
 jobs:
   build:
@@ -25,6 +30,56 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
+      - name: Build test image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: ${{ env.TEST_IMAGE }}
+          pull: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          trap 'echo "::group::App-Log"; docker logs app || true; echo "::endgroup::"' EXIT
+
+          docker network create tba
+          docker run -d --name db --network tba \
+            -e POSTGRES_DB=tba -e POSTGRES_USER=tba -e POSTGRES_PASSWORD=tba \
+            postgres:17-alpine
+          docker run -d --name app --network tba -p 8000:8000 \
+            -e DATABASE_URL=postgresql://tba:tba@db:5432/tba \
+            -e SECRET_KEY=smoke-test -e ADMIN_PASSWORD=smoke-test -e COOKIE_SECURE=false \
+            "$TEST_IMAGE"
+
+          url=http://localhost:8000
+          for _ in $(seq 60); do curl -fsS "$url/healthz" >/dev/null 2>&1 && break; sleep 2; done
+          curl -fsS "$url/healthz"; echo
+
+          echo "Frontend und Leaflet werden ausgeliefert"
+          curl -fsS "$url/" | grep -q 'vendor/leaflet/leaflet.js'
+          curl -fsS "$url/vendor/leaflet/leaflet.js" | grep -q 'Leaflet'
+          curl -fsS "$url/vendor/leaflet/leaflet.css" | grep -q 'leaflet-container'
+
+          echo "Anmeldung"
+          curl -fsS -c jar -H 'Content-Type: application/json' \
+            -d '{"username":"orga","password":"smoke-test"}' "$url/api/login"; echo
+          curl -fsS -b jar "$url/api/me"; echo
+
+          echo "Tannenbaumhaufen mit Foto anlegen"
+          echo 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=' \
+            | base64 -d > photo.png
+          pile=$(curl -fsS -b jar -F lat=51.968 -F lng=7.580 -F ready=true -F note=test \
+            -F 'photo=@photo.png;type=image/png' "$url/api/piles")
+          echo "$pile"
+          thumb=$(echo "$pile" | grep -o '"thumb":"[^"]*"' | cut -d'"' -f4)
+          curl -fsS -b jar "$url$thumb" -o /dev/null
+          curl -fsS -b jar "$url/api/piles" | grep -q '"status":"ready"'
+
+          echo "Smoke-Test bestanden"
+
       - name: Log in to GitHub Container Registry
         if: github.event_name != 'pull_request'
         uses: docker/login-action@v4
@@ -34,6 +89,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Image tags
+        if: github.event_name != 'pull_request'
         id: meta
         uses: docker/metadata-action@v6
         with:
@@ -41,16 +97,46 @@ jobs:
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=ref,event=branch
-            type=ref,event=pr
             type=semver,pattern={{version}}
             type=sha
 
-      - name: Build and push
+      # Kommt komplett aus dem Cache des Test-Builds
+      - name: Push image
+        if: github.event_name != 'pull_request'
         uses: docker/build-push-action@v7
         with:
           context: .
-          push: ${{ github.event_name != 'pull_request' }}
+          push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+
+  # Dependabot-PRs automatisch mergen, wenn Build und Smoke-Test bestanden sind
+  # (nur Minor/Patch – Major-Updates bleiben für eine Prüfung von Hand offen)
+  automerge:
+    needs: build
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Dependabot metadata
+        id: meta
+        uses: dependabot/fetch-metadata@v3
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Merge pull request
+        if: steps.meta.outputs.update-type != 'version-update:semver-major'
+        run: gh pr merge "${{ github.event.pull_request.number }}" --squash --delete-branch
+
+      # Merges mit dem GITHUB_TOKEN lösen keinen push-Workflow aus,
+      # deshalb das Image für main hier explizit neu bauen lassen
+      - name: Build image for main
+        if: steps.meta.outputs.update-type != 'version-update:semver-major'
+        run: gh workflow run docker.yml --ref "${{ github.event.repository.default_branch }}"

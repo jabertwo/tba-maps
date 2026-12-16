@@ -3,3 +3,4 @@
 .git
 .env
 *.md
+node_modules

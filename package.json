@@ -1,0 +1,8 @@
+{
+  "name": "tba-maps-frontend",
+  "private": true,
+  "description": "Frontend-Bibliotheken, die ins Docker-Image gebündelt werden (aktualisiert von Dependabot)",
+  "dependencies": {
+    "leaflet": "1.9.4"
+  }
+}

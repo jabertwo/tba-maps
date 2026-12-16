@@ -44,6 +44,16 @@ Der Container braucht:
 
 Ohne HTTPS geben die Handys kein GPS frei, und die Sitzungs-Cookies sind standardmäßig nur über HTTPS gültig.
 
+### Automatische Updates
+
+- **Dependabot** prüft wöchentlich GitHub Actions, Basis-Images (`Dockerfile`, `docker-compose.yml`),
+  Python-Pakete (`app/requirements.txt`) und Leaflet (`package.json`).
+- **Minor- und Patch-Updates** werden automatisch gemergt, wenn das Image baut und der Smoke-Test
+  besteht (App startet mit PostgreSQL, Anmeldung, Foto-Upload, Leaflet wird ausgeliefert). Danach wird
+  `latest` neu gebaut.
+- **Major-Updates** bleiben als Pull Request offen und müssen von Hand geprüft und gemergt werden.
+- **Täglich** wird das Image neu gebaut, damit Sicherheitsupdates der Basis-Images ankommen.
+
 ### Umgebungsvariablen
 
 | Variable           | Bedeutung                                                                       | Standard |

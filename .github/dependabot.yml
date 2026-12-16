@@ -1,0 +1,50 @@
+version: 2
+
+# Minor- und Patch-Updates werden pro Bereich in einem PR gebündelt und automatisch gemergt,
+# sobald das Image baut und der Smoke-Test besteht (siehe workflows/docker.yml).
+# Major-Updates kommen als einzelne PRs und müssen von Hand gemergt werden.
+
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        update-types: [minor, patch]
+
+  # Basis-Images im Dockerfile (python, node)
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      docker:
+        update-types: [minor, patch]
+
+  # PostgreSQL in docker-compose.yml (lokale Testumgebung)
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      docker-compose:
+        update-types: [minor, patch]
+
+  # Python-Pakete in app/requirements.txt
+  - package-ecosystem: pip
+    directory: /app
+    schedule:
+      interval: weekly
+    groups:
+      python:
+        update-types: [minor, patch]
+
+  # Frontend-Bibliotheken (Leaflet) in package.json
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      frontend:
+        update-types: [minor, patch]

@@ -1,3 +1,9 @@
+# Frontend-Bibliotheken (Versionen in package.json, aktualisiert von Dependabot)
+FROM node:24-alpine AS assets
+WORKDIR /build
+COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -11,10 +17,8 @@ COPY app/requirements.txt .
 RUN pip install -r requirements.txt
 
 # Leaflet wird ins Image gebündelt, damit zur Laufzeit kein fremdes CDN nötig ist
-ADD --checksum=sha256:db49d009c841f5ca34a888c96511ae936fd9f5533e90d8b2c4d57596f4e5641a \
-    https://unpkg.com/leaflet@1.9.4/dist/leaflet.js /app/static/vendor/leaflet/leaflet.js
-ADD --checksum=sha256:a7837102824184820dfa198d1ebcd109ff6d0ff9a2672a074b9a1b4d147d04c6 \
-    https://unpkg.com/leaflet@1.9.4/dist/leaflet.css /app/static/vendor/leaflet/leaflet.css
+COPY --from=assets /build/node_modules/leaflet/dist/leaflet.js /build/node_modules/leaflet/dist/leaflet.css \
+     /app/static/vendor/leaflet/
 
 COPY app/ /app/
 
