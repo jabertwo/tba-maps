@@ -30,37 +30,45 @@ Sammeltrupps und Fahrer an.
 - In den Chrome-DevTools kann man mit der Geräte-Ansicht und „Sensors → Location“ eine Position vortäuschen.
 - Alles zurücksetzen: `docker compose down -v`
 
-## Produktion (hinter Traefik)
+## Produktion
 
-`docker-compose.prod.yml` startet App und PostgreSQL. Die Datenbank hängt nur im internen Netz, die App
-zusätzlich im externen Traefik-Netz (Standard: `traefik`) und bekommt die Router-Labels.
+GitHub Actions baut bei jedem Push das Image `ghcr.io/jabertwo/tba-maps` (Tags: `latest` für `main`,
+Branch-Name, `sha-<commit>`, bei Tags `v1.2.3` auch `1.2.3`).
 
-```bash
-cp .env.example .env     # Domain, Passwörter, Traefik-Einstellungen eintragen
-docker compose -f docker-compose.prod.yml up -d --build
-```
+Der Container braucht:
 
-Variablen in der `.env`:
+- eine **PostgreSQL**-Datenbank (getestet mit Version 17), das Schema legt die App beim Start selbst an,
+- ein **Volume für `/data`** (Fotos),
+- einen **Reverse-Proxy mit HTTPS** davor; die App lauscht auf Port **8000** und wertet
+  `X-Forwarded-*`-Header aus.
 
-| Variable                | Bedeutung                                                         | Standard        |
-|-------------------------|-------------------------------------------------------------------|-----------------|
-| `TBA_DOMAIN`            | Domain für den Traefik-Router (**Pflicht**)                       | –               |
-| `POSTGRES_PASSWORD`     | DB-Passwort, nur Buchstaben/Ziffern (**Pflicht**)                 | –               |
-| `SECRET_KEY`            | Signatur der Sitzungs-Cookies (**Pflicht**)                       | –               |
-| `ADMIN_USERNAME`        | Erster Orga-Benutzer                                              | `orga`          |
-| `ADMIN_PASSWORD`        | Dessen Passwort                                                   | –               |
-| `TRAEFIK_NETWORK`       | Externes Docker-Netz von Traefik                                  | `traefik`       |
-| `TRAEFIK_ENTRYPOINT`    | HTTPS-Entrypoint                                                  | `websecure`     |
-| `TRAEFIK_CERTRESOLVER`  | Cert-Resolver                                                     | `letsencrypt`   |
-| `MAP_CENTER_LAT/LNG`    | Kartenmittelpunkt beim ersten Öffnen                              | Besselweg 6     |
-| `MAP_ZOOM`              | Startzoom                                                         | `15`            |
-| `TBA_IMAGE`             | Image-Name (z. B. aus einer Registry statt lokalem Build)         | `tannenbaumaktion:latest` |
+Ohne HTTPS geben die Handys kein GPS frei, und die Sitzungs-Cookies sind standardmäßig nur über HTTPS gültig.
+
+### Umgebungsvariablen
+
+| Variable           | Bedeutung                                                                       | Standard |
+|--------------------|---------------------------------------------------------------------------------|----------|
+| `DATABASE_URL`     | PostgreSQL-Verbindung, z. B. `postgresql://tba:geheim@db:5432/tba`              | `postgresql://tba:tba@db:5432/tba` |
+| `SECRET_KEY`       | Signatur der Sitzungs-Cookies, langer Zufallswert (**Pflicht**, sonst sind nach jedem Neustart alle abgemeldet) | zufällig pro Start |
+| `ADMIN_USERNAME`   | Name des ersten Orga-Benutzers                                                  | `orga` |
+| `ADMIN_PASSWORD`   | Dessen Passwort (siehe unten)                                                   | – |
+| `COOKIE_SECURE`    | Cookies nur über HTTPS senden; nur für lokale Tests ohne HTTPS auf `false`      | `true` |
+| `SESSION_DAYS`     | Wie lange man angemeldet bleibt (Tage)                                          | `30` |
+| `DATA_DIR`         | Verzeichnis für Fotos                                                           | `/data` |
+| `MAX_UPLOAD_MB`    | Maximale Größe eines hochgeladenen Fotos (MB)                                   | `25` |
+| `APP_TITLE`        | Titel der App                                                                   | `Tannenbaumaktion` |
+| `MAP_CENTER_LAT`   | Breitengrad des Kartenmittelpunkts beim ersten Öffnen                           | `51.96825` (Besselweg 6, Münster) |
+| `MAP_CENTER_LNG`   | Längengrad des Kartenmittelpunkts                                               | `7.58081` |
+| `MAP_ZOOM`         | Startzoom                                                                       | `15` |
+| `TILE_URL`         | URL-Vorlage der Kartenkacheln                                                   | `https://tile.openstreetmap.org/{z}/{x}/{y}.png` |
+| `TILE_ATTRIBUTION` | Quellenangabe der Kacheln (HTML)                                                | OpenStreetMap-Mitwirkende |
+| `POLL_SECONDS`     | Intervall, in dem sich die Karte aktualisiert (Sekunden)                        | `15` |
+
+Boolesche Werte akzeptieren `1`, `true`, `yes`, `on`, `ja`; alles andere gilt als `false`.
 
 Der Orga-Benutzer aus `ADMIN_PASSWORD` wird nur angelegt, solange es **keinen aktiven Orga-Benutzer** gibt.
-Hat man sich ausgesperrt, reicht ein Neustart mit gesetztem `ADMIN_PASSWORD`.
-
-Weitere App-Variablen (optional): `SESSION_DAYS`, `APP_TITLE`, `TILE_URL`, `TILE_ATTRIBUTION`,
-`POLL_SECONDS`, `MAX_UPLOAD_MB`.
+Hat man sich ausgesperrt, reicht ein Neustart mit gesetztem `ADMIN_PASSWORD`. Danach kann die Variable
+wieder entfernt werden.
 
 ## Benutzer und Rechte
 
@@ -76,7 +84,9 @@ bleibt.
 
 ## Backup
 
+Zu sichern sind die PostgreSQL-Datenbank und das `/data`-Volume, z. B.:
+
 ```bash
-docker compose -f docker-compose.prod.yml exec db pg_dump -U tba tba > backup.sql
-docker run --rm -v tannenbaumaktion_photos:/data -v "$PWD":/out alpine tar czf /out/fotos.tgz -C /data .
+pg_dump "$DATABASE_URL" > backup.sql
+docker run --rm -v <fotos-volume>:/data -v "$PWD":/out alpine tar czf /out/fotos.tgz -C /data .
 ```
