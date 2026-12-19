@@ -107,6 +107,9 @@ CREATE TABLE IF NOT EXISTS users (
     last_login_at    TIMESTAMPTZ
 );
 CREATE UNIQUE INDEX IF NOT EXISTS users_username_idx ON users (lower(username));
+
+-- Zuweisung eines Tannenbaumhaufens an einen Fahrer (nachträglich hinzugefügt)
+ALTER TABLE piles ADD COLUMN IF NOT EXISTS assigned_to INTEGER REFERENCES users(id) ON DELETE SET NULL;
 """
 
 
@@ -216,6 +219,13 @@ def me_out(user: dict) -> dict:
     return {**user, "roleLabel": ROLE_LABELS[user["role"]]}
 
 
+def set_session_cookie(response: Response, uid: int, version: int) -> None:
+    token = serializer.dumps({"uid": uid, "v": version})
+    response.set_cookie(
+        COOKIE_NAME, token, max_age=SESSION_MAX_AGE, httponly=True, secure=COOKIE_SECURE, samesite="lax"
+    )
+
+
 class LoginIn(BaseModel):
     username: str = Field(min_length=1, max_length=60)
     password: str = Field(max_length=200)
@@ -232,10 +242,7 @@ def login(body: LoginIn, response: Response):
             time.sleep(1)  # Ausbremsen von Rateversuchen
             raise HTTPException(401, "Benutzername oder Passwort falsch")
         conn.execute("UPDATE users SET last_login_at = now() WHERE id = %s", (row["id"],))
-    token = serializer.dumps({"uid": row["id"], "v": row["session_version"]})
-    response.set_cookie(
-        COOKIE_NAME, token, max_age=SESSION_MAX_AGE, httponly=True, secure=COOKIE_SECURE, samesite="lax"
-    )
+    set_session_cookie(response, row["id"], row["session_version"])
     log.info("Anmeldung: %s (%s)", row["username"], row["role"])
     return me_out({"id": row["id"], "username": row["username"], "name": row["display_name"], "role": row["role"]})
 
@@ -249,6 +256,30 @@ def logout(response: Response):
 @app.get("/api/me")
 def me(user=Depends(require())):
     return me_out(user)
+
+
+class PasswordChangeIn(BaseModel):
+    currentPassword: str = Field(max_length=200)
+    newPassword: str = Field(min_length=4, max_length=200)
+
+
+@app.post("/api/me/password")
+def change_own_password(body: PasswordChangeIn, response: Response, user=Depends(require())):
+    with pool.connection() as conn:
+        row = conn.execute("SELECT password_hash FROM users WHERE id = %s FOR UPDATE", (user["id"],)).fetchone()
+        if not row or not verify_password(body.currentPassword, row["password_hash"]):
+            time.sleep(1)  # Ausbremsen von Rateversuchen
+            # Bewusst nicht 401 – das Frontend würde sonst abmelden
+            raise HTTPException(400, "Das bisherige Passwort stimmt nicht")
+        # Alle anderen Geräte abmelden, dieses Gerät bleibt mit neuem Cookie angemeldet
+        row = conn.execute(
+            """UPDATE users SET password_hash = %s, session_version = session_version + 1
+               WHERE id = %s RETURNING session_version""",
+            (hash_password(body.newPassword), user["id"]),
+        ).fetchone()
+    set_session_cookie(response, user["id"], row["session_version"])
+    log.info("Passwort geändert von %s", user["username"])
+    return {"ok": True}
 
 
 @app.get("/api/config")
@@ -359,6 +390,13 @@ def update_user(user_id: int, body: UserUpdate, admin=Depends(require("admin")))
                 raise HTTPException(400, "Die eigene Rolle kann man nicht ändern")
             sets.append("role = %s")
             params.append(body.role)
+            if row["role"] == "driver":
+                # Wer kein Fahrer mehr ist, behält keine offenen Zuweisungen
+                conn.execute(
+                    "UPDATE piles SET assigned_to = NULL, updated_at = now() "
+                    "WHERE assigned_to = %s AND status <> 'collected'",
+                    (user_id,),
+                )
         if body.active is not None and body.active != row["active"]:
             if is_self:
                 raise HTTPException(400, "Man kann sich nicht selbst sperren")
@@ -426,10 +464,18 @@ def remove_photo(name: str | None) -> None:
 
 
 @app.get("/api/photos/{name}")
-def get_photo(name: str, _=Depends(require())):
+def get_photo(name: str, user=Depends(require())):
     path = PHOTO_DIR / name
     if not PHOTO_RE.match(name) or not path.is_file():
         raise HTTPException(404, "Foto nicht gefunden")
+    if user["role"] == "driver":
+        # Fahrer sehen nur Fotos ihrer eigenen Tannenbaumhaufen
+        with pool.connection() as conn:
+            own = conn.execute(
+                "SELECT 1 FROM piles WHERE photo = %s AND assigned_to = %s", (name[:32], user["id"])
+            ).fetchone()
+        if not own:
+            raise HTTPException(404, "Foto nicht gefunden")
     return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=31536000, immutable"})
 
 
@@ -455,13 +501,27 @@ def pile_out(r: dict) -> dict:
         "collectedBy": r["collected_by"],
         "collectedAt": iso(r["collected_at"]),
         "updatedAt": iso(r["updated_at"]),
+        "assignedTo": r["assigned_to"],
+        "assignedName": r["assigned_name"],
     }
 
 
+PILE_SELECT = """SELECT p.*, u.display_name AS assigned_name
+                 FROM piles p LEFT JOIN users u ON u.id = p.assigned_to"""
+
+
+def get_pile(conn, pile_id: int) -> dict:
+    return conn.execute(f"{PILE_SELECT} WHERE p.id = %s", (pile_id,)).fetchone()
+
+
 @app.get("/api/piles")
-def list_piles(_=Depends(require())):
+def list_piles(user=Depends(require())):
     with pool.connection() as conn:
-        rows = conn.execute("SELECT * FROM piles ORDER BY id").fetchall()
+        if user["role"] == "driver":
+            # Fahrer sehen nur die ihnen zugewiesenen Tannenbaumhaufen
+            rows = conn.execute(f"{PILE_SELECT} WHERE p.assigned_to = %s ORDER BY p.id", (user["id"],)).fetchall()
+        else:
+            rows = conn.execute(f"{PILE_SELECT} ORDER BY p.id").fetchall()
     return [pile_out(r) for r in rows]
 
 
@@ -487,12 +547,14 @@ def create_pile(
         remove_photo(photo_name)
         raise
     log.info("Tannenbaumhaufen #%s angelegt von %s (%s)", row["id"], user["username"], row["status"])
-    return pile_out(row)
+    return pile_out({**row, "assigned_name": None})
 
 
 class PileUpdate(BaseModel):
     status: Literal["not_ready", "ready", "collected"] | None = None
     note: str | None = Field(None, max_length=500)
+    # Fahrer-ID; ausdrücklich null = Zuweisung aufheben, weglassen = unverändert
+    assignedTo: int | None = None
 
 
 @app.patch("/api/piles/{pile_id}")
@@ -500,7 +562,8 @@ def update_pile(pile_id: int, body: PileUpdate, user=Depends(require())):
     role = user["role"]
     with pool.connection() as conn:
         row = conn.execute("SELECT * FROM piles WHERE id = %s FOR UPDATE", (pile_id,)).fetchone()
-        if not row:
+        # Fremde Tannenbaumhaufen gibt es für Fahrer nicht
+        if not row or (role == "driver" and row["assigned_to"] != user["id"]):
             raise HTTPException(404, "Tannenbaumhaufen nicht gefunden")
         sets: list[str] = []
         params: list = []
@@ -524,12 +587,22 @@ def update_pile(pile_id: int, body: PileUpdate, user=Depends(require())):
             else:
                 sets += ["status = 'collected'", "collected_at = now()", "collected_by = %s"]
                 params.append(user["name"])
+        if "assignedTo" in body.model_fields_set and body.assignedTo != row["assigned_to"]:
+            if role != "admin":
+                raise HTTPException(403, "Nur die Orga kann Fahrer zuweisen")
+            if body.assignedTo is not None:
+                driver = conn.execute(
+                    "SELECT 1 FROM users WHERE id = %s AND role = 'driver' AND active", (body.assignedTo,)
+                ).fetchone()
+                if not driver:
+                    raise HTTPException(422, "Diesen Fahrer gibt es nicht (mehr)")
+            sets.append("assigned_to = %s")
+            params.append(body.assignedTo)
         if sets:
             sets.append("updated_at = now()")
-            row = conn.execute(
-                f"UPDATE piles SET {', '.join(sets)} WHERE id = %s RETURNING *", (*params, pile_id)
-            ).fetchone()
-            log.info("Tannenbaumhaufen #%s geändert von %s: %s", pile_id, user["username"], row["status"])
+            conn.execute(f"UPDATE piles SET {', '.join(sets)} WHERE id = %s", (*params, pile_id))
+            log.info("Tannenbaumhaufen #%s geändert von %s", pile_id, user["username"])
+        row = get_pile(conn, pile_id)
     return pile_out(row)
 
 
@@ -541,9 +614,8 @@ def replace_photo(pile_id: int, photo: UploadFile = File(...), user=Depends(requ
             old = conn.execute("SELECT photo FROM piles WHERE id = %s FOR UPDATE", (pile_id,)).fetchone()
             if not old:
                 raise HTTPException(404, "Tannenbaumhaufen nicht gefunden")
-            row = conn.execute(
-                "UPDATE piles SET photo = %s, updated_at = now() WHERE id = %s RETURNING *", (new_name, pile_id)
-            ).fetchone()
+            conn.execute("UPDATE piles SET photo = %s, updated_at = now() WHERE id = %s", (new_name, pile_id))
+            row = get_pile(conn, pile_id)
     except Exception:
         remove_photo(new_name)
         raise

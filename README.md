@@ -4,10 +4,15 @@ Webservice für die Tannenbaumaktion:
 
 - **Sammeltrupps** tragen ihre Tannenbaumhaufen auf der Karte ein (GPS-Position oder Karte verschieben),
   machen ein Foto und markieren, ob der Tannenbaumhaufen **bereit zur Abholung** ist oder noch nicht.
-- **Fahrer** sehen alle Tannenbaumhaufen (grün = bereit, orange = noch nicht bereit), haben eine Liste
+- **Fahrer** sehen nur die ihnen von der Orga zugewiesenen Tannenbaumhaufen (grün = bereit, orange = noch
+  nicht bereit), haben eine Liste
   sortiert nach Entfernung, können die Navigation starten und Tannenbaumhaufen als **abgeholt** markieren
   (mit „Rückgängig“).
 - **Orga** darf alles und **verwaltet die Benutzer**: anlegen, Rolle und Passwort ändern, sperren, löschen.
+  Außerdem **weist die Orga** jeden offenen Tannenbaumhaufen **einem Fahrer zu** und sieht den Fahrer am
+  Marker. Nicht zugewiesene Tannenbaumhaufen sieht kein Fahrer.
+- **Alle** können ihr eigenes Passwort ändern (Tipp auf den eigenen Namen oben links). Dabei werden
+  alle anderen Geräte dieses Benutzers abgemeldet.
 
 Die Oberfläche ist für Handys mit Handschuhen ausgelegt: sehr große Knöpfe, kaum Texteingabe, ein Tipp zum
 Speichern („✔ Bereit zur Abholung“ / „⏳ Noch nicht bereit“). Die Karte aktualisiert sich automatisch alle

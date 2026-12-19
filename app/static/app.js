@@ -36,11 +36,13 @@ const state = {
   draftMarker: null,
   showCollected: false,
   // {kind: 'pile', id} | {kind: 'new', lat, lng} | {kind: 'list'} | {kind: 'users'} | {kind: 'user', user}
+  // | {kind: 'account', form}
   sheet: null,
   confirmDelete: false,
   busy: false,
   pollTimer: null,
   users: [],
+  drivers: [], // aktive Fahrer zum Zuweisen (nur Orga)
 };
 
 const role = () => state.me?.role;
@@ -48,7 +50,10 @@ const can = {
   create: () => ['crew', 'admin'].includes(role()),
   collect: () => ['driver', 'admin'].includes(role()),
   remove: (p) => role() === 'admin' || (role() === 'crew' && p.status !== 'collected'),
+  assign: () => role() === 'admin',
 };
+// Fahrer bekommen vom Server nur die ihnen zugewiesenen Tannenbaumhaufen
+const onlyOwn = () => role() === 'driver';
 
 async function api(path, opts = {}) {
   let res;
@@ -182,6 +187,8 @@ function startApp() {
   $('#who').innerHTML = `${esc(state.me.name)}<small>${esc(state.me.roleLabel)}</small>`;
   state.showCollected = false;
   state.placing = false;
+  state.drivers = [];
+  if (can.assign()) loadDrivers();
   initMap();
   renderBottombar();
   startGeolocation();
@@ -282,10 +289,10 @@ const visiblePiles = () => state.piles.filter((p) => state.showCollected || p.st
 
 /* ======================================================================== Darstellung Karte */
 
-function pinIcon(cls, label = '') {
+function pinIcon(cls, label = '', who = '') {
   return L.divIcon({
     className: '',
-    html: `<div class="pin ${cls}">${cls === 'collected' ? '✔' : '🌲'}${label ? `<span class="num">${esc(label)}</span>` : ''}</div>`,
+    html: `<div class="pin ${cls}">${cls === 'collected' ? '✔' : '🌲'}${label ? `<span class="num">${esc(label)}</span>` : ''}${who ? `<span class="who">🚚 ${esc(who)}</span>` : ''}</div>`,
     iconSize: [52, 52],
     iconAnchor: [26, 26],
   });
@@ -295,8 +302,10 @@ function renderMarkers() {
   if (!state.layer) return;
   state.layer.clearLayers();
   for (const p of visiblePiles()) {
+    // Orga sieht an offenen Tannenbaumhaufen, welcher Fahrer zugewiesen ist
+    const who = p.status !== 'collected' && can.assign() && p.assignedName ? shortName(p.assignedName) : '';
     const m = L.marker([p.lat, p.lng], {
-      icon: pinIcon(STATUS[p.status].cls, String(p.id)),
+      icon: pinIcon(STATUS[p.status].cls, String(p.id), who),
       zIndexOffset: p.status === 'ready' ? 1000 : p.status === 'collected' ? -1000 : 0,
       keyboard: false,
     });
@@ -304,6 +313,8 @@ function renderMarkers() {
     state.layer.addLayer(m);
   }
 }
+
+const shortName = (name) => (name.length > 12 ? `${name.slice(0, 11)}…` : name);
 
 function renderStats() {
   const count = (s) => state.piles.filter((p) => p.status === s).length;
@@ -392,6 +403,7 @@ function renderSheet() {
   else if (s.kind === 'list') el.innerHTML = listSheetHtml();
   else if (s.kind === 'users') el.innerHTML = usersSheetHtml();
   else if (s.kind === 'user') el.innerHTML = userSheetHtml(s);
+  else if (s.kind === 'account') el.innerHTML = accountSheetHtml(s);
   el.scrollTop = scroll;
 }
 
@@ -415,6 +427,7 @@ function pileSheetHtml(p) {
   if (p.note) parts.push(`<p class="note">${esc(p.note)}</p>`);
   parts.push(`<dl class="meta">
     <dt>Status</dt><dd>${st.label}</dd>
+    ${onlyOwn() ? '' : `<dt>Fahrer</dt><dd>${p.assignedName ? esc(p.assignedName) : '– nicht zugewiesen –'}</dd>`}
     <dt>Gemeldet</dt><dd>${esc(p.createdBy)}, ${fmtTime(p.createdAt)}</dd>
     ${p.readyAt ? `<dt>Bereit seit</dt><dd>${fmtTime(p.readyAt)}</dd>` : ''}
     ${p.collectedAt ? `<dt>Abgeholt</dt><dd>${esc(p.collectedBy)}, ${fmtTime(p.collectedAt)}</dd>` : ''}
@@ -437,6 +450,16 @@ function pileSheetHtml(p) {
       acts.push(`<button type="button" class="big primary orange" data-act="notready" ${busy}>⏳ Doch noch nicht bereit</button>`);
     }
     acts.push(`<label class="big secondary">📷 ${p.photo ? 'Neues Foto' : 'Foto hinzufügen'}${photoInput('replace-photo')}</label>`);
+  }
+  if (can.assign() && p.status !== 'collected') {
+    const btn = (id, label) => `<button type="button" class="big secondary ${p.assignedTo === id ? 'on' : ''}"
+      data-act="assign" data-driver="${id ?? ''}" ${busy}>${label}</button>`;
+    const drivers = state.drivers.map((d) => btn(d.id, `🚚 ${esc(d.displayName)}`)).join('');
+    acts.push(`<span class="field-label">Fahrer zuweisen</span>
+      <div class="assign-grid">
+        ${drivers || '<p class="empty">Noch keine Fahrer angelegt.</p>'}
+        ${btn(null, '✕ Niemand')}
+      </div>`);
   }
   if (can.remove(p)) {
     if (state.confirmDelete) {
@@ -476,18 +499,22 @@ function listSheetHtml() {
     if (state.myPos) return pileDist(a) - pileDist(b);
     return new Date(a.createdAt) - new Date(b.createdAt);
   });
-  const rows = piles.map((p) => {
+  const row = (p) => {
     const st = STATUS[p.status];
-    const sub = [p.createdBy, fmtTime(p.createdAt), p.note].filter(Boolean).map(esc).join(' · ');
+    const assigned = !onlyOwn() && p.assignedName && p.status !== 'collected' ? `🚚 ${p.assignedName}` : '';
+    const sub = [assigned, p.createdBy, fmtTime(p.createdAt), p.note].filter(Boolean).map(esc).join(' · ');
     return `<button type="button" class="list-item" data-act="goto" data-id="${p.id}">
       <span class="dot ${st.cls}"></span>
       <span class="main"><b>Tannenbaumhaufen ${p.id} – ${st.short}</b><small>${sub}</small></span>
       <span class="dist">${fmtDist(pileDist(p))}</span>
     </button>`;
-  }).join('');
+  };
+  const empty = onlyOwn()
+    ? 'Dir sind noch keine Tannenbaumhaufen zugewiesen.'
+    : 'Noch keine Tannenbaumhaufen eingetragen.';
   return `
-    <div class="sheet-head"><h2>Alle Tannenbaumhaufen (${piles.length})</h2>${closeBtn}</div>
-    <div class="list">${rows || '<p class="empty">Noch keine Tannenbaumhaufen eingetragen.</p>'}</div>`;
+    <div class="sheet-head"><h2>${onlyOwn() ? 'Meine' : 'Alle'} Tannenbaumhaufen (${piles.length})</h2>${closeBtn}</div>
+    <div class="list">${piles.map(row).join('') || `<p class="empty">${empty}</p>`}</div>`;
 }
 
 /* ======================================================================== Benutzerverwaltung (Orga) */
@@ -554,11 +581,25 @@ function readUserForm(s) {
   s.form.password = $('#u-password').value;
 }
 
+const setDrivers = () => {
+  state.drivers = state.users.filter((u) => u.role === 'driver' && u.active);
+};
+
+// Für die Fahrer-Auswahl im Tannenbaumhaufen (nur Orga)
+async function loadDrivers() {
+  try {
+    state.users = await api('/api/users');
+    setDrivers();
+    if (state.sheet?.kind === 'pile' && !state.busy) renderSheet();
+  } catch (e) { /* nicht kritisch – beim nächsten Öffnen erneut */ }
+}
+
 async function openUsers() {
   state.usersLoaded = false;
   openSheet({ kind: 'users' });
   try {
     state.users = await api('/api/users');
+    setDrivers();
     state.usersLoaded = true;
     if (state.sheet?.kind === 'users') renderSheet();
   } catch (e) {
@@ -595,6 +636,59 @@ async function saveUser(s) {
     toast(s.id == null ? `Benutzer „${f.displayName}“ angelegt` : 'Gespeichert');
     state.busy = false;
     await openUsers();
+  });
+}
+
+/* ======================================================================== Eigenes Konto */
+
+function accountSheetHtml(s) {
+  const f = s.form;
+  const busy = state.busy ? 'disabled' : '';
+  const pw = (id, label, value, autocomplete) => `
+    <label class="field-label" for="${id}">${label}</label>
+    <input id="${id}" class="field" type="password" autocomplete="${autocomplete}" autocapitalize="none"
+      autocorrect="off" spellcheck="false" maxlength="200" value="${esc(value)}">`;
+  return `
+    <div class="sheet-head"><h2>Mein Konto</h2>${closeBtn}</div>
+    <dl class="meta">
+      <dt>Name</dt><dd>${esc(state.me.name)}</dd>
+      <dt>Benutzername</dt><dd>${esc(state.me.username)}</dd>
+      <dt>Rolle</dt><dd>${esc(state.me.roleLabel)}</dd>
+    </dl>
+    <h3>Passwort ändern</h3>
+    <input type="text" class="visually-hidden" autocomplete="username" value="${esc(state.me.username)}" tabindex="-1" aria-hidden="true">
+    ${pw('a-current', 'Bisheriges Passwort', f.current, 'current-password')}
+    ${pw('a-new', 'Neues Passwort (mind. 4 Zeichen)', f.next, 'new-password')}
+    ${pw('a-repeat', 'Neues Passwort wiederholen', f.repeat, 'new-password')}
+    <p class="hint-text">Andere Geräte, auf denen du angemeldet bist, werden danach abgemeldet.</p>
+    <div class="actions">
+      <button type="button" class="big primary" data-act="account-save" ${busy}>💾 Passwort ändern</button>
+      <button type="button" class="big secondary" data-act="close" ${busy}>Abbrechen</button>
+    </div>`;
+}
+
+function readAccountForm(s) {
+  if (!$('#a-current')) return;
+  s.form.current = $('#a-current').value;
+  s.form.next = $('#a-new').value;
+  s.form.repeat = $('#a-repeat').value;
+}
+
+function openAccount() {
+  openSheet({ kind: 'account', form: { current: '', next: '', repeat: '' } });
+}
+
+async function saveAccount(s) {
+  readAccountForm(s);
+  const f = s.form;
+  if (!f.current) { toast('Bitte das bisherige Passwort eingeben.', { error: true }); return; }
+  if (f.next.length < 4) { toast('Das neue Passwort braucht mindestens 4 Zeichen.', { error: true }); return; }
+  if (f.next !== f.repeat) { toast('Die beiden neuen Passwörter sind nicht gleich.', { error: true }); return; }
+  await withBusy(async () => {
+    await api('/api/me/password', jsonBody({ currentPassword: f.current, newPassword: f.next }));
+    state.busy = false;
+    closeSheet();
+    toast('Passwort geändert');
   });
 }
 
@@ -679,6 +773,16 @@ async function handleAction(act, target) {
       await withBusy(async () => { await setStatus(p, 'ready'); toast(`Tannenbaumhaufen ${p.id} ist jetzt bereit`); });
       break;
     case 'notready': await withBusy(() => setStatus(p, 'not_ready')); break;
+    case 'assign': {
+      const driver = target.dataset.driver ? Number(target.dataset.driver) : null;
+      if (driver === p.assignedTo) break;
+      await withBusy(async () => {
+        const u = await api(`/api/piles/${p.id}`, jsonBody({ assignedTo: driver }, 'PATCH'));
+        upsertPile(u);
+        toast(u.assignedName ? `Tannenbaumhaufen ${p.id} → ${u.assignedName}` : `Zuweisung von ${p.id} aufgehoben`);
+      });
+      break;
+    }
     case 'delete': state.confirmDelete = true; renderSheet(); break;
     case 'delete-no': state.confirmDelete = false; renderSheet(); break;
     case 'delete-yes':
@@ -692,6 +796,9 @@ async function handleAction(act, target) {
         toast(`Tannenbaumhaufen ${p.id} gelöscht`);
       });
       break;
+
+    // Eigenes Konto
+    case 'account-save': await saveAccount(s); break;
 
     // Benutzerverwaltung
     case 'users': await openUsers(); break;
@@ -750,10 +857,11 @@ async function handleFile(act, input) {
 function bindEvents() {
   $('#login-form').addEventListener('submit', submitLogin);
   $('#btn-logout').addEventListener('click', logout);
+  $('#who').addEventListener('click', () => { if (!state.busy) openAccount(); });
   $('#btn-locate').addEventListener('click', locateMe);
   $('#sheet-backdrop').addEventListener('click', () => {
-    // Formulare (neuer Tannenbaumhaufen, Benutzer) nicht versehentlich verwerfen
-    if (!['new', 'user'].includes(state.sheet?.kind)) closeSheet();
+    // Formulare (neuer Tannenbaumhaufen, Benutzer, Passwort) nicht versehentlich verwerfen
+    if (!['new', 'user', 'account'].includes(state.sheet?.kind)) closeSheet();
   });
 
   const onClick = (ev) => {
