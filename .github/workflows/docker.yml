@@ -59,9 +59,9 @@ jobs:
           curl -fsS "$url/healthz"; echo
 
           echo "Frontend und Leaflet werden ausgeliefert"
-          curl -fsS "$url/" | grep -q 'vendor/leaflet/leaflet.js'
-          curl -fsS "$url/vendor/leaflet/leaflet.js" | grep -q 'Leaflet'
-          curl -fsS "$url/vendor/leaflet/leaflet.css" | grep -q 'leaflet-container'
+          curl -fsS "$url/" | grep -F 'vendor/leaflet/leaflet.js' >/dev/null
+          curl -fsS "$url/vendor/leaflet/leaflet.js" | grep -F 'Leaflet' >/dev/null
+          curl -fsS "$url/vendor/leaflet/leaflet.css" | grep -F 'leaflet-container' >/dev/null
 
           echo "Anmeldung"
           curl -fsS -c jar -H 'Content-Type: application/json' \
@@ -76,7 +76,7 @@ jobs:
           echo "$pile"
           thumb=$(echo "$pile" | grep -o '"thumb":"[^"]*"' | cut -d'"' -f4)
           curl -fsS -b jar "$url$thumb" -o /dev/null
-          curl -fsS -b jar "$url/api/piles" | grep -q '"status":"ready"'
+          curl -fsS -b jar "$url/api/piles" | grep -F '"status":"ready"' >/dev/null
 
           echo "Smoke-Test bestanden"
 
