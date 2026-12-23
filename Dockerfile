@@ -1,5 +1,5 @@
 # Frontend-Bibliotheken (Versionen in package.json, aktualisiert von Dependabot)
-FROM node:25-alpine AS assets
+FROM node:26-alpine AS assets
 WORKDIR /build
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
